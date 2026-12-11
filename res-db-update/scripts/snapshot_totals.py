@@ -37,6 +37,7 @@ import csv
 import json
 import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -74,6 +75,48 @@ class SnapshotError(SystemExit):
     """Raised for anything that must stop the run before the workbook is touched."""
 
 
+# ---- COM busy handling -------------------------------------------------------
+# Excel refuses COM calls (RPC_E_CALL_REJECTED) while it is busy, e.g. still
+# recalculating a big workbook. Wait for it and retry instead of crashing.
+RPC_REJECTED = -2147418111
+
+
+def _rejected(e):
+    return bool(getattr(e, 'args', None)) and e.args[0] == RPC_REJECTED
+
+
+def com_retry(fn, tries=120, delay=1.0):
+    """Call fn(); if Excel says it is busy, wait and retry (up to ~tries*delay seconds)."""
+    for i in range(tries):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 - pywintypes.com_error is not importable off-Windows
+            if _rejected(e) and i < tries - 1:
+                time.sleep(delay)
+                continue
+            raise
+
+
+def wait_until_ready(excel, timeout=900, log=print):
+    """Block until Excel has finished calculating and accepts input."""
+    t0, warned = time.time(), False
+    while time.time() - t0 < timeout:
+        try:
+            if excel.CalculationState == 0 and excel.Ready:   # 0 = xlDone
+                return
+        except AttributeError:      # fake/other host without these properties
+            return
+        except Exception as e:  # noqa: BLE001
+            if not _rejected(e):
+                raise
+        if not warned and time.time() - t0 > 5:
+            log('  Excel is busy - waiting for it to finish ...')
+            warned = True
+        time.sleep(1)
+    raise SnapshotError(f'Excel was still busy after {timeout}s. Check for a dialog box or a stuck '
+                        'EXCEL.EXE (run with --show-excel to see it).')
+
+
 # ---- small helpers ---------------------------------------------------------
 def col_letter(n):
     s = ''
@@ -89,14 +132,14 @@ def is_err(v):
 
 def _grid(rng):
     """Range.Value2 -> list of row lists (COM returns a scalar for 1 cell)."""
-    v = rng.Value2
+    v = com_retry(lambda: rng.Value2)
     if isinstance(v, tuple):
         return [list(r) for r in v]
     return [[v]]
 
 
 def _rect(ws, r1, c1, r2, c2):
-    return ws.Range(ws.Cells(r1, c1), ws.Cells(r2, c2))
+    return com_retry(lambda: ws.Range(ws.Cells(r1, c1), ws.Cells(r2, c2)))
 
 
 def _norm(v):
@@ -133,7 +176,7 @@ def check_anchors(ws, cfg):
     problems = []
 
     def expect(r, c, pred, what):
-        v = ws.Cells(r, c).Value2
+        v = com_retry(lambda: ws.Cells(r, c).Value2)
         if not pred(v):
             problems.append(f'{col_letter(c)}{r}: expected {what}, found {v!r}')
 
@@ -161,7 +204,7 @@ def read_tab(ws, cfg):
     delta_names = [r[0] for r in _grid(_rect(ws, cfg['delta_first'], COL_D,
                                               cfg['delta_first'] + n - 1, COL_D))]
     return dict(block=block, years=years, delta_names=delta_names,
-                integrity=ws.Cells(3, 3).Value2)
+                integrity=com_retry(lambda: ws.Cells(3, 3).Value2))
 
 
 def find_errors(block):
@@ -199,8 +242,8 @@ def duplicate_names(block):
 
 # ---- phase 2: writes -------------------------------------------------------
 def _paste_values(src, dst):
-    src.Copy()
-    dst.PasteSpecial(XL_PASTE_VALUES)
+    com_retry(src.Copy)
+    com_retry(lambda: dst.PasteSpecial(XL_PASTE_VALUES))
 
 
 def write_previous(ws, cfg, label):
@@ -214,9 +257,9 @@ def write_previous(ws, cfg, label):
     # 'Expired Subsidies' row (values only; its label in col D is left alone)
     _paste_values(_rect(ws, CUR_EXTRA, COL_H, CUR_EXTRA, COL_BM),
                   _rect(ws, PREV_EXTRA, COL_H, PREV_EXTRA, COL_BM))
-    ws.Application.CutCopyMode = False
-    old = ws.Cells(LABEL_ROW, LABEL_COL).Value2
-    ws.Cells(LABEL_ROW, LABEL_COL).Value2 = label
+    com_retry(lambda: setattr(ws.Application, 'CutCopyMode', False))
+    old = com_retry(lambda: ws.Cells(LABEL_ROW, LABEL_COL).Value2)
+    com_retry(lambda: setattr(ws.Cells(LABEL_ROW, LABEL_COL), 'Value2', label))
     return old
 
 
@@ -273,17 +316,19 @@ def snapshot(wb, source_name, label=None, snapshot_dir=None, dry_run=False, log=
             'Run from the original file in files_to_update\\.')
     label = label or default_label(source_name)
     excel = wb.Application
-    prev_calc = excel.Calculation
+    wait_until_ready(excel, log=log)
+    prev_calc = com_retry(lambda: excel.Calculation)
     summary = {'label': label, 'source': str(source_name), 'dry_run': dry_run, 'tabs': {}}
     try:
-        excel.Calculation = XL_CALC_MANUAL
+        com_retry(lambda: setattr(excel, 'Calculation', XL_CALC_MANUAL))
         log('  recalculating workbook so the snapshot copies current values ...')
-        excel.CalculateFull()
+        com_retry(excel.CalculateFull)
+        wait_until_ready(excel, log=log)
 
         # phase 1 - everything is checked before anything is written
         reads, errors = {}, []
         for key, cfg in TABS.items():
-            ws = wb.Sheets(cfg['sheet'])
+            ws = com_retry(lambda: wb.Sheets(cfg['sheet']))
             check_anchors(ws, cfg)
             reads[key] = read_tab(ws, cfg)
             errors += [f"{cfg['sheet']}!{e}" for e in find_errors(reads[key]['block'])]
@@ -324,7 +369,7 @@ def snapshot(wb, source_name, label=None, snapshot_dir=None, dry_run=False, log=
         else:
             # phase 2 + 3
             for key, cfg in TABS.items():
-                ws = wb.Sheets(cfg['sheet'])
+                ws = com_retry(lambda: wb.Sheets(cfg['sheet']))
                 old = write_previous(ws, cfg, label)
                 bad = verify_previous(ws, cfg, reads[key]['block'])
                 if bad:
@@ -342,7 +387,10 @@ def snapshot(wb, source_name, label=None, snapshot_dir=None, dry_run=False, log=
                 dict(summary, taken_at=datetime.now().isoformat(timespec='seconds')),
                 indent=2, default=str), encoding='utf-8')
     finally:
-        excel.Calculation = prev_calc
+        try:   # best effort: never let cleanup mask the original error
+            com_retry(lambda: setattr(excel, 'Calculation', prev_calc), tries=10)
+        except Exception as e:  # noqa: BLE001
+            log(f'  (could not restore calculation mode: {e})')
     return summary
 
 
@@ -352,6 +400,7 @@ def main():
     ap.add_argument('--snapshot-dir', help='Where to write the sidecar CSVs + metadata JSON')
     ap.add_argument('--label', help='Previous-scenario label; default "Updated: <today> (to <Qn yyyy> final)"')
     ap.add_argument('--out-dir', default='.', help='Where to save "<name> - snapshot.xlsb" (not with --dry-run)')
+    ap.add_argument('--show-excel', action='store_true', help='Make Excel visible (to spot dialogs when debugging)')
     ap.add_argument('--dry-run', action='store_true', help='Check + write sidecars only; do not touch/save the workbook')
     args = ap.parse_args()
     try:
@@ -359,7 +408,7 @@ def main():
     except ImportError:
         sys.exit('This script requires pywin32 (pip install pywin32) and a local Excel.')
     excel = win32.DispatchEx('Excel.Application')
-    excel.Visible, excel.DisplayAlerts, excel.AskToUpdateLinks = False, False, False
+    excel.Visible, excel.DisplayAlerts, excel.AskToUpdateLinks = args.show_excel, False, False
     try:
         src = Path(args.res_db)
         wb = excel.Workbooks.Open(str(src.resolve()), UpdateLinks=0)
@@ -371,9 +420,15 @@ def main():
                 wb.SaveAs(str(out.resolve()), FileFormat=50)
                 print(f'  saved {out}')
         finally:
-            wb.Close(SaveChanges=False)
+            try:
+                com_retry(lambda: wb.Close(SaveChanges=False), tries=30)
+            except Exception as e:  # noqa: BLE001
+                print(f'  (could not close workbook cleanly: {e})')
     finally:
-        excel.Quit()
+        try:
+            com_retry(excel.Quit, tries=30)
+        except Exception as e:  # noqa: BLE001
+            print(f'  (could not quit Excel cleanly - check Task Manager for EXCEL.EXE: {e})')
 
 
 if __name__ == '__main__':

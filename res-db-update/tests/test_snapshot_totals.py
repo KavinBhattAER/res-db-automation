@@ -206,3 +206,21 @@ def test_cycle_tag_and_default_label():
     assert st.cycle_tag('nothing.xlsb') is None
     with pytest.raises(st.SnapshotError):
         st.default_label('nothing.xlsb')
+
+
+def test_com_retry_waits_out_a_busy_excel(monkeypatch):
+    monkeypatch.setattr(st.time, 'sleep', lambda *_: None)
+    calls = {'n': 0}
+
+    class Busy(Exception):
+        pass
+
+    def flaky():
+        calls['n'] += 1
+        if calls['n'] < 3:
+            raise Busy(st.RPC_REJECTED, 'Call was rejected by callee.')
+        return 'ok'
+
+    assert st.com_retry(flaky) == 'ok' and calls['n'] == 3
+    with pytest.raises(ValueError):                       # other errors are not swallowed
+        st.com_retry(lambda: (_ for _ in ()).throw(ValueError('boom')))
