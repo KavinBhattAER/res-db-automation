@@ -20,6 +20,10 @@ What it does, in order:
      in the full replacement CSV from process_fit.py, saves as
      "Fit_Pre-loading - updated.xlsx".
   3. Opens the RES DB .xlsb:
+     0. FIRST, before any paste: snapshots the current 'TOTAL-PLANT CAPACITIES'
+        and 'TOTAL-PLANT GENERATION' blocks into their "Previous scenario"
+        blocks (values), verifies the copy, and writes name-keyed sidecar CSVs
+        (see snapshot_totals.py). Skip with --skip-snapshot.
      a. Pastes the OUTPUT-RO CSV as VALUES into 'INPUT-RO'!U8 (cols U:AI), then
         drags the sheet's existing formulas in cols A:S and AK:LR down to match
         the new bottom row.
@@ -69,6 +73,8 @@ import re
 import sys
 from datetime import datetime as _dt
 from pathlib import Path
+
+import snapshot_totals  # sibling module: previous-scenario snapshot (runs before any paste)
 
 try:
     import win32com.client as win32
@@ -261,10 +267,22 @@ def read_source_workbook_rows(excel, path):
 
 
 def update_res_db(excel, path, ro_output_csv, fit_output_csv, cfd_file, out_dir,
-                   res_db_output, skip_cfd=False, skip_ro=False, skip_fit=False):
+                   res_db_output, skip_cfd=False, skip_ro=False, skip_fit=False,
+                   skip_snapshot=False, snapshot_dir=None, snapshot_label=None):
     print(f'Opening {path} ...')
     wb = excel.Workbooks.Open(str(Path(path).resolve()), UpdateLinks=0)
     try:
+        if not skip_snapshot:
+            # Must run before the first paste: it copies the CURRENT blocks into
+            # "Previous scenario". Aborts (SystemExit) before writing anything if a
+            # check fails, so a bad baseline never reaches the saved workbook.
+            print('  snapshotting TOTAL-PLANT CAPACITIES / GENERATION into "Previous scenario" ...')
+            snapshot_totals.snapshot(
+                wb, Path(path).name, label=snapshot_label,
+                snapshot_dir=snapshot_dir or (Path(out_dir).parent / 'working' / 'snapshots'))
+        else:
+            print('  --skip-snapshot set - "Previous scenario" blocks left as they are')
+
         if not skip_ro:
             ro_rows = _coerce_dates(read_csv_rows(ro_output_csv)[1:])
             ws_ro = wb.Sheets('INPUT-RO')
@@ -406,6 +424,12 @@ def main():
                                                                      'just the INPUT-FiT part')
     ap.add_argument('--skip-cfd', action='store_true', help='Within the RES DB .xlsb update, skip just the '
                                                               'INPUT-CfD part')
+    ap.add_argument('--skip-snapshot', action='store_true', help='Within the RES DB .xlsb update, do NOT refresh the '
+                                                                   '"Previous scenario" blocks on the TOTAL-PLANT tabs')
+    ap.add_argument('--snapshot-dir', help='Where to write the name-keyed snapshot sidecar CSVs '
+                                            '(default: <out-dir>\\..\\working\\snapshots)')
+    ap.add_argument('--snapshot-label', help='Override the previous-scenario label '
+                                              '(default "Updated: <today> (to <Qn yyyy> final)", tag from the .xlsb filename)')
     ap.add_argument('--cfd-allow-missing', action='store_true', help='Paste INPUT-CfD columns missing from the '
                                                                        'download as blanks instead of aborting')
     args = ap.parse_args()
@@ -425,7 +449,9 @@ def main():
         if not args.skip_res_db:
             update_res_db(excel, args.res_db, args.ro_output_csv, args.fit_output_csv,
                            args.cfd_file, out_dir, args.res_db_output, skip_cfd=args.skip_cfd,
-                           skip_ro=args.skip_res_db_ro, skip_fit=args.skip_res_db_fit)
+                           skip_ro=args.skip_res_db_ro, skip_fit=args.skip_res_db_fit,
+                           skip_snapshot=args.skip_snapshot, snapshot_dir=args.snapshot_dir,
+                           snapshot_label=args.snapshot_label)
         print('\nAll done.')
     finally:
         excel.Quit()

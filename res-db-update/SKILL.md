@@ -30,10 +30,14 @@ res-db-update/
 ├── scripts/
 │   ├── process_ro.py              <- RO CSVs -> paste-ready CSVs
 │   ├── process_fit.py             <- FiT report parts -> paste-ready CSVs
+│   ├── snapshot_totals.py         <- "Previous scenario" snapshot (called by local_excel_update.py)
 │   └── local_excel_update.py      <- writes the .xlsx and .xlsb files via Excel COM
+├── tests/
+│   └── test_snapshot_totals.py    <- snapshot logic tests (fake Excel, real workbook values)
 └── references/
     ├── download_instructions.md   <- manual fallback if the automated download fails
-    └── column_mappings.md         <- full mapping/filter/formula documentation
+    ├── column_mappings.md         <- full mapping/filter/formula documentation
+    └── snapshot_layout.md         <- TOTAL-PLANT tab blocks, what the snapshot copies, known issues
 ```
 
 **Why the final step goes through Excel COM rather than a Python library:** the
@@ -218,6 +222,29 @@ Three files land in `updated_files\`: `RO Pre-loading - updated.xlsx`,
 its original name (e.g. `RES Database Central-8z-Q2_2026 - updated.xlsb`), so
 the cycle tag is preserved.
 
+**The first thing this step does is the previous-scenario snapshot**, before any
+paste. `TOTAL-PLANT CAPACITIES` and `TOTAL-PLANT GENERATION` each have three
+blocks: current by plant, "Previous scenario" (pasted values) and "Delta to
+previous". `snapshot_totals.py` recalculates the workbook, then copies the
+*current* block's values (plant names, unit, flag, `H:BM` data and the
+expired-subsidies row) into the previous block, stamps its label
+(`Updated: dd/mm/yyyy (to Qn yyyy final)`, with the tag taken from the `.xlsb`
+filename), and reads the previous block back to verify it matches cell for cell.
+That way this cycle's deltas compare against last cycle's finished numbers.
+It also writes name-keyed sidecar CSVs and a metadata JSON to
+`working\snapshots\` for QA to join on. Layout, exact ranges and known issues
+are in `references/snapshot_layout.md`.
+
+The snapshot aborts *before writing anything* if a layout anchor has moved, if
+the current block contains Excel errors, or if the input filename ends in
+` - updated` (snapshotting a post-update file would zero every delta). Always
+run from the original file in `files_to_update\`; that also makes a rerun
+idempotent, because the input is never modified. Use `--skip-snapshot` to leave
+the previous blocks as they are, `--snapshot-label "..."` to override the
+label, and `--snapshot-dir` to move the sidecars. For a check-only run that
+touches no workbook cells, `python scripts/snapshot_totals.py --res-db "<xlsb>"
+--snapshot-dir "<dir>" --dry-run`.
+
 **Beyond pasting values, this step also drags formulas down** on `INPUT-RO`,
 `INPUT-FiT`, and `INPUT-CfD` within the `.xlsb` — the columns that aren't the
 paste range (e.g. `A:S`/`AK:LR` on `INPUT-RO`) hold formulas that need to
@@ -265,10 +292,18 @@ Tell the user what actually changed, not just that it finished. Cover:
   capacity.
 - Whether the CfD update ran (or was skipped), and how many CfD contract rows
   were pasted this cycle.
+- The snapshot result: the new previous-scenario label, that both tabs verified,
+  and any warnings it printed (integrity cell `C3` not "All tests passed!",
+  duplicate plant names, delta-block name misalignments).
 - Anything worth their attention from the list below.
 
 ## Things worth flagging (don't skip silently)
 
+- **Previous-scenario snapshot warnings**: the delta block's typed plant names
+  are known to disagree with the current block (209 rows on capacities, 3 on
+  generation in the Q4 2026 file) and `TOTAL-PLANT CAPACITIES!T793:X793` was
+  `#REF!`. The snapshot reports these but does not fix them; say so in the
+  report rather than letting a run look cleaner than it is.
 - **RO Stations filter**: `process_ro.py` excludes Northern Ireland stations by
   design — RER's export now includes NI plus micro-scale generation the
   database has never tracked (`column_mappings.md` has the full
