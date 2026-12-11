@@ -52,6 +52,9 @@ class FakeRange:
     def Formula(self, v):
         self.ws.written.append((self.r1, self.c1, self.r2, self.c2, v))
 
+    def ClearContents(self):
+        self.ws.cleared.append((self.r1, self.c1, self.r2, self.c2))
+
     def Copy(self):
         self.ws.app.clip = self
 
@@ -66,7 +69,7 @@ class FakeRange:
 
 class FakeSheet:
     def __init__(self, app, cells):
-        self.app, self.cells, self.formulas, self.written = app, cells, {}, []
+        self.app, self.cells, self.formulas, self.written, self.cleared = app, cells, {}, [], []
 
     def Cells(self, r, c):
         return FakeRange(self, r, c, r, c)

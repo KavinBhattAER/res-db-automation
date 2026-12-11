@@ -119,3 +119,58 @@ def test_live_test_detects_a_dead_formula_and_restores_cell():
     with pytest.raises(SystemExit, match='LIVE TEST FAILED'):
         fx.live_test(wb, 'capacity', CFG, plan, wb.Application, log=lambda *_: None)
     assert sheet.cells[(st.PREV_FIRST + 1, col)] == before
+
+
+# ---- duplicate winner, pending relabel, error spacers ----------------------------------------
+def build2(prev_names=None, with_spacer=False):
+    cur = ['A', 'B', 'C', 'D', 'TOTAL won']
+    prev = prev_names or cur
+    cells, forms = {}, {}
+    for i, n in enumerate(cur):
+        cells[(st.CUR_FIRST + i, st.COL_D)] = n
+        cells[(st.PREV_FIRST + i, st.COL_D)] = prev[i]
+        for c in YEARS:
+            cells[(st.CUR_FIRST + i, c)] = cells[(st.PREV_FIRST + i, c)] = 1.0
+
+    def put(r, label, v, f):
+        if label is not None:
+            cells[(r, st.COL_D)] = label
+        for c in YEARS:
+            cells[(r, c)] = v
+            forms[(r, c)] = f
+    put(D0, 'B', 0.0, '=R[-623]C-R[-311]C')            # points at cur B (row 12): the genuine 'B' row
+    put(D0 + 1, 'B', 0.0, '=R[-622]C-R[-310]C')        # same label, points at D (row 14): stray
+    put(D0 + 2, 'STALE', 0.0, '=R[-623]C-R[-311]C'.replace('623', '624').replace('311', '312'))  # cur row 13 'C'
+    if with_spacer:
+        put(D0 + 3, None, -2146826265, DIRECT)           # label-less, all #REF!
+    put(D0 + (4 if with_spacer else 3), 'TOTAL won', 0.0, DIRECT)
+    ws = FakeSheet(FakeApp(), cells)
+    ws.formulas = forms
+    return ws
+
+
+def test_duplicate_label_rebuilds_the_genuine_row_and_skips_the_stray():
+    res = ad.audit_tab(build2(), 'capacity', CFG, scan_to=D0 + 12)
+    p = by_row(fx.plan_tab(res))
+    assert p[D0]['action'] == 'rebuild'
+    assert p[D0 + 1]['action'] == 'skip' and 'stray duplicate' in p[D0 + 1]['why'] and 'D' in p[D0 + 1]['why']
+
+
+def test_relabel_when_previous_block_still_has_the_old_name():
+    prev = ['A', 'B', 'C_old', 'D', 'TOTAL won']        # previous block not yet refreshed by the snapshot
+    res = ad.audit_tab(build2(prev_names=prev), 'capacity', CFG, scan_to=D0 + 12)
+    p = by_row(fx.plan_tab(res))
+    assert p[D0 + 2]['action'] == 'relabel+rebuild' and p[D0 + 2]['new_label'] == 'C'
+    assert 'C_old' in p[D0 + 2]['why'] and '#N/A' in p[D0 + 2]['why']
+
+
+def test_error_spacer_only_cleared_when_asked():
+    res = ad.audit_tab(build2(with_spacer=True), 'capacity', CFG, scan_to=D0 + 12)
+    assert by_row(fx.plan_tab(res))[D0 + 3]['action'] == 'skip'
+    assert 'clear-error-spacers' in by_row(fx.plan_tab(res))[D0 + 3]['why']
+    plan = fx.plan_tab(res, clear_spacers=True)
+    assert by_row(plan)[D0 + 3]['action'] == 'clear'
+    ws, log = build2(with_spacer=True), []
+    fx.apply_tab(ws, CFG, plan, log)
+    assert ws.cleared == [(D0 + 3, st.COL_H, D0 + 3, st.COL_BM)]
+    assert all(w[0] != D0 + 3 for w in ws.written)
