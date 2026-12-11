@@ -44,6 +44,14 @@ class FakeRange:
                         for c in range(self.c1, self.c2 + 1)) for r in range(self.r1, self.r2 + 1))
         return g[0][0] if len(g) == 1 and len(g[0]) == 1 else g
 
+    @property
+    def Formula(self):
+        return self.FormulaR1C1
+
+    @Formula.setter
+    def Formula(self, v):
+        self.ws.written.append((self.r1, self.c1, self.r2, self.c2, v))
+
     def Copy(self):
         self.ws.app.clip = self
 
@@ -58,7 +66,7 @@ class FakeRange:
 
 class FakeSheet:
     def __init__(self, app, cells):
-        self.app, self.cells, self.formulas = app, cells, {}
+        self.app, self.cells, self.formulas, self.written = app, cells, {}, []
 
     def Cells(self, r, c):
         return FakeRange(self, r, c, r, c)

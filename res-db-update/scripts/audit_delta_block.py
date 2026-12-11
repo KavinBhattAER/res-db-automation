@@ -207,7 +207,9 @@ def audit_tab(ws, key, cfg, scan_to=1000):
     cur_names = [(CUR_FIRST + i, _name(r[0])) for i, r in enumerate(cv[:CUR_EXTRA - CUR_FIRST]) if _name(r[0])]
     missing = [(rw, nm) for rw, nm in cur_names if nm not in delta_names]
     return dict(key=key, sheet=cfg['sheet'], first=first, last=last, rows=rows_out,
-                current_plants_without_delta_row=missing)
+                current_plants_without_delta_row=missing,
+                cur_name_counts={k: len(v) for k, v in cur_idx.items()},
+                prev_name_counts={k: len(v) for k, v in prev_idx.items()})
 
 
 # ---- reporting -------------------------------------------------------------
