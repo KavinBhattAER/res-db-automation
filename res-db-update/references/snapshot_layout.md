@@ -48,9 +48,7 @@ Written to `working\snapshots\` (override with `--snapshot-dir`), named after th
 - `<stem>__snapshot_meta.json` - label, source, integrity-cell text (`C3`), duplicate plant
   names, and delta-block name misalignments found at the time.
 
-## Delta block issues
+## The delta block
 
-The snapshot only reports delta-block problems (misaligned names, duplicates). They were repaired
-once, outside the snapshot, by `scripts/fix_delta_block.py`; see `delta_block_fix.md` for what was
-wrong, what the fix does, and what is deliberately left. In a repaired workbook the snapshot's
-"delta block's plant names disagree" note should list only the few known leftovers.
+The snapshot never writes to the "Delta to previous" block; it only reports when that block's
+typed plant names disagree with the current block (in the JSON metadata and the console).

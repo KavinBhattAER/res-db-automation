@@ -31,18 +31,11 @@ res-db-update/
 │   ├── process_ro.py              <- RO CSVs -> paste-ready CSVs
 │   ├── process_fit.py             <- FiT report parts -> paste-ready CSVs
 │   ├── snapshot_totals.py         <- "Previous scenario" snapshot (called by local_excel_update.py)
-│   ├── audit_delta_block.py       <- read-only check of the "Delta to previous" blocks (run after the update)
-│   ├── fix_delta_block.py         <- ONE-TIME repair of the delta blocks (dry run by default)
 │   └── local_excel_update.py      <- writes the .xlsx and .xlsb files via Excel COM
-├── tests/                         <- python -m pytest res-db-update/tests -q  (no Excel needed)
-│   ├── test_snapshot_totals.py    <- snapshot logic (fake Excel, real workbook values)
-│   ├── test_audit_delta_block.py  <- audit logic (synthetic sheet with planted faults)
-│   └── test_fix_delta_block.py    <- fixer planning and write path (synthetic sheet)
 └── references/
     ├── download_instructions.md   <- manual fallback if the automated download fails
     ├── column_mappings.md         <- full mapping/filter/formula documentation
-    ├── snapshot_layout.md         <- TOTAL-PLANT tab blocks, what the snapshot copies
-    └── delta_block_fix.md         <- what was wrong with the delta blocks and how the fix works
+    └── snapshot_layout.md         <- TOTAL-PLANT tab blocks and what the snapshot copies
 ```
 
 The skill's code lives in the repo (`C:\repositories\res-db-automation\res-db-update`);
@@ -255,14 +248,6 @@ label, and `--snapshot-dir` to move the sidecars. For a check-only run that
 touches no workbook cells, `python scripts/snapshot_totals.py --res-db "<xlsb>"
 --snapshot-dir "<dir>" --dry-run`.
 
-**The delta blocks are expected to be already repaired.** Workbooks from the Q4 2026
-initial run onward carry name-based delta formulas (see
-`references/delta_block_fix.md`), and each cycle's output is the next cycle's
-input, so the repair is not repeated. If you are handed an older workbook whose
-delta block still has hard-coded years or `#REF!`, run
-`scripts/fix_delta_block.py` on it *before* this step (dry run first, read the
-plan, then `--apply`; it never overwrites its input and logs every changed cell).
-
 **Beyond pasting values, this step also drags formulas down** on `INPUT-RO`,
 `INPUT-FiT`, and `INPUT-CfD` within the `.xlsb` — the columns that aren't the
 paste range (e.g. `A:S`/`AK:LR` on `INPUT-RO`) hold formulas that need to
@@ -301,22 +286,6 @@ against the actual workbook before assuming something deeper is wrong. A
 stale Excel process left over from a crashed run can also lock the files —
 check for a lingering `EXCEL.EXE` if a workbook won't open.
 
-### Check the delta blocks after the update
-
-Run the read-only audit on the updated workbook and read its summary:
-
-```bash
-python scripts/audit_delta_block.py --res-db "<updated_files\...updated.xlsb>" \
-    --out-dir "<data root>\working\audit"
-```
-
-After a real update the deltas are legitimately non-zero, so judge the audit by
-its **value check** (delta equals current minus previous, by plant name) and its
-**structure check** (no hard-coded cells, no formula pointing at a different
-plant), not by whether the numbers are small. Every rebuilt row should read
-`formula` / `match`. The audit also lists current-block plants that have no row
-in the delta block: that is how drift starts, so report any new ones.
-
 ## Step 4: report back
 
 Tell the user what actually changed, not just that it finished. Cover:
@@ -329,25 +298,17 @@ Tell the user what actually changed, not just that it finished. Cover:
 - The snapshot result: the new previous-scenario label, that both tabs verified,
   and any warnings it printed (integrity cell `C3` not "All tests passed!",
   duplicate plant names, delta-block name misalignments).
-- The post-update delta audit: structure and value counts per tab, and any
-  current-block plants without a delta row.
 - Anything worth their attention from the list below.
 
 ## Things worth flagging (don't skip silently)
 
-- **Known leftovers in the delta blocks** (as of the Q4 2026 repair, left alone on
-  purpose, see `references/delta_block_fix.md`): capacities row 794 (stray
-  duplicate of the `wof_cfd_future_escot_z8` label, formula points at the
-  subtotal), label-less error rows 851/930/932 (clearable with
-  `fix_delta_block.py --clear-error-spacers` once inspected), the
-  "(Total Expired Subsidies)" rows (734; 742/862 on generation), and 11 current
-  plants with no delta row (tracking-solar rows, `sol_btm`, three escot/ecsc
-  plants). Say so in the report rather than letting a run look cleaner than it
-  is. Until those spacer rows are cleared, a "no errors in the delta block"
-  check will flag them.
-- **Excel "Call was rejected by callee"**: Excel was busy. The snapshot, audit
-  and fixer wait for Excel and retry; if one still fails, look for a stuck
-  `EXCEL.EXE` in Task Manager and rerun with `--show-excel` to see any dialog.
+- **Snapshot warnings**: the snapshot prints (but does not fix) a few things worth
+  repeating in the report: the TOTAL-PLANT integrity cell `C3` not reading "All
+  tests passed!", duplicate plant names, and plant names in the delta block that
+  disagree with the current block. See `references/snapshot_layout.md`.
+- **Excel "Call was rejected by callee"**: Excel was busy. The snapshot waits for Excel and
+  retries; if it still fails, look for a stuck `EXCEL.EXE` in Task Manager and
+  rerun `snapshot_totals.py` with `--show-excel` to see any dialog.
 - **RO Stations filter**: `process_ro.py` excludes Northern Ireland stations by
   design — RER's export now includes NI plus micro-scale generation the
   database has never tracked (`column_mappings.md` has the full
