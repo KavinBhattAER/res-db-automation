@@ -48,14 +48,9 @@ Written to `working\snapshots\` (override with `--snapshot-dir`), named after th
 - `<stem>__snapshot_meta.json` - label, source, integrity-cell text (`C3`), duplicate plant
   names, and delta-block name misalignments found at the time.
 
-## Known issues the snapshot reports but does not fix
+## Delta block issues
 
-- **Capacities delta block names disagree with the current block on 209 rows** (first at row 107:
-  current has `sol_sgltrack_nosub_mid_z4`, delta has `TOTAL_tracking_sol`). The delta block's name column is typed and has drifted;
-  whether its *formulas* still point at the right rows has not been audited (the `.xlsb`
-  shared formulas can't be read without Excel).
-- Generation: 3 rows (116, 195, 236) disagree, matching the known name mismatches.
-- Capacities `T793:X793` are reported as `#REF!` in the delta block (from the earlier review).
-- The delta formulas use offset 312 for most rows and 313 for some, per the earlier review.
-
-Fixing the delta block (lookup by plant name instead of fixed offsets) is a separate piece of work.
+The snapshot only reports delta-block problems (misaligned names, duplicates). They were repaired
+once, outside the snapshot, by `scripts/fix_delta_block.py`; see `delta_block_fix.md` for what was
+wrong, what the fix does, and what is deliberately left. In a repaired workbook the snapshot's
+"delta block's plant names disagree" note should list only the few known leftovers.
